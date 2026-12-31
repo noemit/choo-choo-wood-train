@@ -365,7 +365,7 @@ async function main() {
   }
 
   // --- Raised Wooden Bridge Mesh Builder (matches Bloodshot beechwood & red paint) ---
-  const BRIDGE_H = 0.56;
+  const BRIDGE_H = 0.96;
   const matBridgeWood = new THREE.MeshStandardMaterial({ color: '#e2ba84', roughness: 0.46, metalness: 0.02 });
   const matBridgeGroove = new THREE.MeshStandardMaterial({ color: '#c28e56', roughness: 0.55, metalness: 0.02 });
   const matBridgeRed = new THREE.MeshStandardMaterial({ color: '#e03630', roughness: 0.28, metalness: 0.05 });
@@ -456,16 +456,16 @@ async function main() {
 
       grp.add(slice);
 
-      // Chunky beechwood support piers underneath elevated sections
+      // Chunky beechwood support piers wide enough for the underpass track to pass cleanly between them!
       const placePier =
         (mode === 1 && (s === 2 || s === 7)) ||
         (mode === 2 && s === 7) ||
         (mode === 4 && s === 2) ||
         (mode === 3 && (s === 2 || s === 7));
-      if (placePier && bh > 0.16) {
+      if (placePier && bh > 0.24) {
         const pierH = bh + 0.04;
-        const pierGeo = new THREE.BoxGeometry(0.18, pierH, 0.22);
-        for (const px of [-0.32, 0.32]) {
+        const pierGeo = new THREE.BoxGeometry(0.18, pierH, 0.24);
+        for (const px of [-0.52, 0.52]) {
           const pier = new THREE.Mesh(pierGeo, matBridgeWood);
           const wx = x + Math.cos(yaw) * px;
           const wz = z - Math.sin(yaw) * px;
@@ -475,6 +475,12 @@ async function main() {
           pier.receiveShadow = true;
           grp.add(pier);
         }
+        // Wooden cross-beam tie connecting the two piers right under the bridge deck
+        const beam = new THREE.Mesh(new THREE.BoxGeometry(1.22, 0.12, 0.22), matBridgeWood);
+        beam.position.set(x, pierH - 0.06, z);
+        beam.rotation.y = yaw;
+        beam.castShadow = true;
+        grp.add(beam);
       }
     }
     return grp;
@@ -512,6 +518,19 @@ async function main() {
         piece.traverse((obj) => { obj.userData.trackCoord = { x, z }; });
         trackGroup.add(piece);
       }
+    }
+
+    // Add ground-level underpass tracks beneath every bridge (+ auto-connectors to nearby tracks!)
+    const un = wasm.game_under_count(gameHandle);
+    for (let i = 0; i < un; i++) {
+      const uKind = wasm.game_under_info(gameHandle, i, 0);
+      const ux = wasm.game_under_info(gameHandle, i, 1);
+      const uz = wasm.game_under_info(gameHandle, i, 2);
+      const uRot = wasm.game_under_info(gameHandle, i, 3);
+      const uPiece = (uKind < 0.5 ? models.track_straight : models.track_curve).clone(true);
+      uPiece.position.set(ux, 0, uz);
+      uPiece.rotation.y = uRot;
+      trackGroup.add(uPiece);
     }
 
     // Rebuild golden-ratio houses & pine groves

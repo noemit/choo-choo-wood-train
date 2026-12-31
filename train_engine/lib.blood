@@ -14,7 +14,7 @@ priv const GOLDEN_ANGLE: f32 = 2.39996322973 // 2*PI / phi^2 (~137.508 deg)
 
 priv const TILE: f32 = 2.0
 priv const TRACK_Y: f32 = 0.095
-priv const BRIDGE_H: f32 = 0.56
+priv const BRIDGE_H: f32 = 0.96
 priv const CAR_SPACING: f32 = 1.24
 
 priv const GRID_MIN_X: i32 = -4
@@ -56,11 +56,20 @@ pub struct Pose {
     pub pitch: f32
 }
 
+@derive(Copy)
+pub struct UnderTrack {
+    pub kind: i32   // 0 = straight, 1 = curve
+    pub gx: i32
+    pub gz: i32
+    pub rot: i32    // 0..3 quarter turns CCW
+}
+
 pub struct GameState {
     pub cells: Vec<(i32, i32)>
     pub user_bridges: Vec<(i32, i32)>
     pub is_closed: bool
     pub tracks: Vec<TrackSeg>
+    pub under_tracks: Vec<UnderTrack>
     pub total_length: f32
     pub distance: f32
     pub direction: f32      // +1.0 forward, -1.0 reverse (for open-track ping-pong)
@@ -339,6 +348,9 @@ priv fn rebuild_tracks_and_compose_inner(mut st: GameState, allow_auto_seed: boo
     st.tracks = move segs
     st.total_length = total_len
 
+    // --- 1b. Under-Bridge Tracks (perpendicular ground track under each bridge + auto-connectors to nearby tracks) ---
+    build_under_tracks(mut st)
+
     // Keep train safely on track
     if st.is_closed {
         st.distance = std.f32.rem_euclid(st.distance, st.total_length)
@@ -353,11 +365,81 @@ priv fn rebuild_tracks_and_compose_inner(mut st: GameState, allow_auto_seed: boo
     st.track_version += 1
 }
 
-priv fn min_dist_to_track(tracks: [TrackSeg], x: f32, z: f32) -> f32 {
+priv fn has_under_at(unders: [UnderTrack], gx: i32, gz: i32) -> bool {
+    for u in unders {
+        if u.gx == gx && u.gz == gz { return true }
+    }
+    false
+}
+
+priv fn build_under_tracks(mut st: GameState) {
+    let unders = Vec.with_capacity<UnderTrack>(16)
+
+    // 1. Place a perpendicular ground track directly under every raised bridge
+    for seg in st.tracks {
+        if seg.has_bridge {
+            // Bridge runs N-S if rot == 0 (for straight) or entry/exit mostly N-S -> underpass runs E-W (rot=1), and vice versa
+            let under_ew = if seg.kind == 0 { seg.rot == 0 } else { (seg.gx + seg.gz) % 2 == 0 }
+            let under_rot = if under_ew { 1 } else { 0 }
+            unders.push(UnderTrack { kind: 0, gx: seg.gx, gz: seg.gz, rot: under_rot })
+        }
+    }
+
+    // 2. For each under-bridge track, check both open ends: if an adjacent cell is empty
+    //    AND touches an existing track (or another underpass), drop a straight/curve connector!
+    let base_count = unders.len()
+    for bi in 0..base_count {
+        let u = unders[bi]
+        let end_dirs: [i32; 2] = if u.rot == 1 { [1, 3] } else { [0, 2] }
+        for d in end_dirs {
+            let ux = if d == 1 { 1 } else if d == 3 { -1 } else { 0 }
+            let uz = if d == 2 { 1 } else if d == 0 { -1 } else { 0 }
+            let nx = u.gx + ux
+            let nz = u.gz + uz
+            if !is_in_bounds(nx, nz) { continue }
+            // Already occupied by a main track or another under-track -> already connected!
+            if find_cell(st.cells.view_of(), nx, nz) >= 0 || has_under_at(unders.view_of(), nx, nz) {
+                continue
+            }
+            // Check 3 outward neighbors of (nx, nz): straight ahead, left turn, right turn
+            let entry_dir = (d + 2) % 4
+            let cand_dirs: [i32; 3] = [d, (d + 1) % 4, (d + 3) % 4]
+            for out_dir in cand_dirs {
+                let ox = nx + (if out_dir == 1 { 1 } else if out_dir == 3 { -1 } else { 0 })
+                let oz = nz + (if out_dir == 2 { 1 } else if out_dir == 0 { -1 } else { 0 })
+                let hits_nearby = find_cell(st.cells.view_of(), ox, oz) >= 0
+                    || has_under_at(unders.view_of(), ox, oz)
+                if hits_nearby {
+                    let is_straight = ((entry_dir + 2) % 4) == out_dir
+                    let kind = if is_straight { 0 } else { 1 }
+                    let rot = if is_straight {
+                        if entry_dir == 0 || entry_dir == 2 { 0 } else { 1 }
+                    } else {
+                        curve_rot(entry_dir, out_dir)
+                    }
+                    unders.push(UnderTrack { kind, gx: nx, gz: nz, rot })
+                    break
+                }
+            }
+        }
+    }
+
+    st.under_tracks = move unders
+}
+
+priv fn min_dist_to_track(tracks: [TrackSeg], unders: [UnderTrack], x: f32, z: f32) -> f32 {
     let best: f32 = 999.0
     for seg in tracks {
         let tx = seg.gx.to_f32() * TILE
         let tz = seg.gz.to_f32() * TILE
+        let dx = x - tx
+        let dz = z - tz
+        let d = std.f32.sqrt(dx * dx + dz * dz)
+        if d < best { best = d }
+    }
+    for u in unders {
+        let tx = u.gx.to_f32() * TILE
+        let tz = u.gz.to_f32() * TILE
         let dx = x - tx
         let dz = z - tz
         let d = std.f32.sqrt(dx * dx + dz * dz)
@@ -428,7 +510,7 @@ priv fn compose_golden_scenery(mut st: GameState) {
         let hz = focus_z + std.f32.sin(theta) * r
 
         if hx >= -7.5 && hx <= 7.5 && hz >= -5.5 && hz <= 5.5 {
-            let td = min_dist_to_track(st.tracks.view_of(), hx, hz)
+            let td = min_dist_to_track(st.tracks.view_of(), st.under_tracks.view_of(), hx, hz)
             // Keep cozy proximity to track (1.85 .. 4.4 units) without ever clipping!
             if td >= 1.85 && td <= 4.4 {
                 let clear = true
@@ -463,7 +545,7 @@ priv fn compose_golden_scenery(mut st: GameState) {
         let tz = cz + std.f32.sin(theta) * r
 
         if tx >= -8.0 && tx <= 8.0 && tz >= -6.0 && tz <= 6.0 {
-            let td = min_dist_to_track(st.tracks.view_of(), tx, tz)
+            let td = min_dist_to_track(st.tracks.view_of(), st.under_tracks.view_of(), tx, tz)
             if td >= 1.62 {
                 let clear = true
                 for p in new_props {
@@ -637,6 +719,7 @@ priv fn new_game() -> GameState {
         user_bridges: []
         is_closed: true
         tracks: []
+        under_tracks: []
         total_length: 1.0
         distance: 1.5
         direction: 1.0
@@ -955,6 +1038,23 @@ pub fn game_track_count(h: u64) -> i32 {
     std.hot.try_with_box<GameState, i32>(h) { st => st.tracks.len().to_i32() } ?? 0
 }
 
+@export("game_under_count")
+pub fn game_under_count(h: u64) -> i32 {
+    std.hot.try_with_box<GameState, i32>(h) { st => st.under_tracks.len().to_i32() } ?? 0
+}
+
+@export("game_under_info")
+pub fn game_under_info(h: u64, idx: i32, field: i32) -> f32 {
+    std.hot.try_with_box<GameState, f32>(h) { st =>
+        if idx < 0 || idx.to_u64() >= st.under_tracks.len() { return 0.0 }
+        let u = st.under_tracks[idx.to_u64()]
+        if field == 0 { u.kind.to_f32() }
+        else if field == 1 { u.gx.to_f32() * TILE }
+        else if field == 2 { u.gz.to_f32() * TILE }
+        else { u.rot.to_f32() * HALF_PI }
+    } ?? 0.0
+}
+
 @export("game_track_info")
 pub fn game_track_info(h: u64, idx: i32, field: i32) -> f32 {
     std.hot.try_with_box<GameState, f32>(h) { st =>
@@ -1096,10 +1196,13 @@ test "crazy mode generates valid random closed loops" {
 
 test "tap and hold toggles raised bridges and elevates train smoothly" {
     let h = game_init()
+    // Initial oval has 1 default bridge -> should have an under-bridge track + auto-connector!
+    assert game_under_count(h) >= 1
     // (-1, -1) is a track tile in the initial oval
     assert game_has_track_at(h, -2.0, -2.0) == 1
     let raised = game_toggle_bridge_world(h, -2.0, -2.0)
     assert raised == 1
+    assert game_under_count(h) >= 2
     // Toggle again lowers it cleanly
     let lowered = game_toggle_bridge_world(h, -2.0, -2.0)
     assert lowered == -1
