@@ -1,0 +1,627 @@
+/// Wood Train Set — Procedural BRIO-style wooden train toys and studio diorama in Bloodshot.
+/// Frame 0: Studio diorama hero render. Frames 1..9: Individual centered GLB toy assets.
+namespace bloodshot.wood_train
+
+priv fn v(x: f32, y: f32, z: f32) -> bloodshot.V3 { bloodshot.v3(x, y, z) }
+priv fn p(radius: f32, height: f32) -> bloodshot.Profile3D { bloodshot.profile3d(radius, height) }
+
+priv const HALF_PI: f32 = 1.57079632679
+priv const PI: f32 = 3.14159265359
+
+// --- OpenPBR Toy Wood & Lacquer Materials ---
+
+priv fn mat_beechwood() -> bloodshot.Material3D {
+    bloodshot.Material3D {
+        albedo: bloodshot.V3.srgb(226u8, 186u8, 132u8)
+        roughness: 0.44
+        base_ior: 1.5
+        clearcoat: 0.14
+        coat_roughness: 0.38
+    }
+}
+
+priv fn mat_warm_wood() -> bloodshot.Material3D {
+    bloodshot.Material3D {
+        albedo: bloodshot.V3.srgb(194u8, 142u8, 86u8)
+        roughness: 0.48
+        base_ior: 1.5
+        clearcoat: 0.10
+        coat_roughness: 0.42
+    }
+}
+
+priv fn mat_red_paint() -> bloodshot.Material3D {
+    bloodshot.Material3D {
+        albedo: bloodshot.V3.srgb(224u8, 54u8, 48u8)
+        roughness: 0.24
+        base_ior: 1.52
+        clearcoat: 0.55
+        coat_roughness: 0.16
+    }
+}
+
+priv fn mat_blue_paint() -> bloodshot.Material3D {
+    bloodshot.Material3D {
+        albedo: bloodshot.V3.srgb(48u8, 132u8, 214u8)
+        roughness: 0.26
+        base_ior: 1.52
+        clearcoat: 0.50
+        coat_roughness: 0.18
+    }
+}
+
+priv fn mat_yellow_paint() -> bloodshot.Material3D {
+    bloodshot.Material3D {
+        albedo: bloodshot.V3.srgb(245u8, 198u8, 42u8)
+        roughness: 0.25
+        base_ior: 1.52
+        clearcoat: 0.50
+        coat_roughness: 0.18
+    }
+}
+
+priv fn mat_green_paint() -> bloodshot.Material3D {
+    bloodshot.Material3D {
+        albedo: bloodshot.V3.srgb(66u8, 162u8, 82u8)
+        roughness: 0.32
+        base_ior: 1.5
+        clearcoat: 0.32
+        coat_roughness: 0.26
+    }
+}
+
+priv fn mat_orange_paint() -> bloodshot.Material3D {
+    bloodshot.Material3D {
+        albedo: bloodshot.V3.srgb(240u8, 118u8, 42u8)
+        roughness: 0.26
+        base_ior: 1.52
+        clearcoat: 0.48
+        coat_roughness: 0.18
+    }
+}
+
+priv fn mat_cream() -> bloodshot.Material3D {
+    bloodshot.Material3D {
+        albedo: bloodshot.V3.srgb(246u8, 238u8, 222u8)
+        roughness: 0.35
+        base_ior: 1.5
+        clearcoat: 0.22
+        coat_roughness: 0.28
+    }
+}
+
+priv fn mat_magnet() -> bloodshot.Material3D {
+    bloodshot.Material3D {
+        albedo: bloodshot.V3.srgb(210u8, 214u8, 220u8)
+        metallic: 0.95
+        roughness: 0.20
+    }
+}
+
+priv fn mat_dark_wood() -> bloodshot.Material3D {
+    bloodshot.Material3D {
+        albedo: bloodshot.V3.srgb(74u8, 56u8, 44u8)
+        roughness: 0.52
+        base_ior: 1.5
+    }
+}
+
+// --- Shared Wheel & Coupler Helpers ---
+
+priv fn make_wheels_mesh(z_front: f32, z_back: f32) -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    let wheel_opt = bloodshot.TubeOptions { r0: 0.15, r1: 0.15, segments: 24, cap: true }
+    let axle_opt = bloodshot.TubeOptions { r0: 0.045, r1: 0.045, segments: 12, cap: true }
+    // Front pair (left + right wheels at x = +-0.22, center y = 0.15 so bottom touches y = 0)
+    m.push_tube(v(-0.255, 0.15, z_front), v(-0.185, 0.15, z_front), wheel_opt)
+    m.push_tube(v(0.185, 0.15, z_front), v(0.255, 0.15, z_front), wheel_opt)
+    m.push_tube(v(-0.20, 0.15, z_front), v(0.20, 0.15, z_front), axle_opt)
+    // Back pair
+    m.push_tube(v(-0.255, 0.15, z_back), v(-0.185, 0.15, z_back), wheel_opt)
+    m.push_tube(v(0.185, 0.15, z_back), v(0.255, 0.15, z_back), wheel_opt)
+    m.push_tube(v(-0.20, 0.15, z_back), v(0.20, 0.15, z_back), axle_opt)
+    m
+}
+
+priv fn make_wheel_hubs(z_front: f32, z_back: f32) -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    let hub_opt = bloodshot.TubeOptions { r0: 0.065, r1: 0.055, segments: 16, cap: true }
+    m.push_tube(v(-0.275, 0.15, z_front), v(-0.252, 0.15, z_front), hub_opt)
+    m.push_tube(v(0.252, 0.15, z_front), v(0.275, 0.15, z_front), hub_opt)
+    m.push_tube(v(-0.275, 0.15, z_back), v(-0.252, 0.15, z_back), hub_opt)
+    m.push_tube(v(0.252, 0.15, z_back), v(0.275, 0.15, z_back), hub_opt)
+    m
+}
+
+priv fn make_magnets(front: bool, back: bool, z_len: f32) -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    let pin = bloodshot.TubeOptions { r0: 0.03, r1: 0.03, segments: 12, cap: true }
+    let disc = bloodshot.TubeOptions { r0: 0.085, r1: 0.085, segments: 20, cap: true }
+    if front {
+        m.push_tube(v(0.0, 0.21, z_len), v(0.0, 0.21, z_len + 0.06), pin)
+        m.push_tube(v(0.0, 0.21, z_len + 0.06), v(0.0, 0.21, z_len + 0.10), disc)
+    }
+    if back {
+        m.push_tube(v(0.0, 0.21, -z_len - 0.06), v(0.0, 0.21, -z_len), pin)
+        m.push_tube(v(0.0, 0.21, -z_len - 0.10), v(0.0, 0.21, -z_len - 0.06), disc)
+    }
+    m
+}
+
+// --- 1. Locomotive Parts ---
+
+priv fn make_loco_chassis() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    m.push_beveled_aabb(v(-0.28, 0.16, -0.60), v(0.28, 0.30, 0.62), 0.035, 2)
+    m
+}
+
+priv fn make_loco_red() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    // Horizontal cylindrical boiler along Z
+    let boiler = bloodshot.TubeOptions { r0: 0.22, r1: 0.22, segments: 28, cap: true }
+    m.push_tube(v(0.0, 0.49, -0.08), v(0.0, 0.49, 0.56), boiler)
+    // Cab roof overhang
+    m.push_beveled_aabb(v(-0.31, 0.80, -0.60), v(0.31, 0.89, -0.02), 0.03, 2)
+    // Front bumper / cowcatcher block
+    m.push_beveled_aabb(v(-0.29, 0.15, 0.56), v(0.29, 0.27, 0.68), 0.025, 2)
+    m
+}
+
+priv fn make_loco_cab() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    // Lower cab body
+    m.push_beveled_aabb(v(-0.27, 0.29, -0.56), v(0.27, 0.54, -0.05), 0.03, 2)
+    // Four corner window pillars
+    m.push_beveled_aabb(v(-0.26, 0.52, -0.55), v(-0.18, 0.82, -0.47), 0.02, 1)
+    m.push_beveled_aabb(v(0.18, 0.52, -0.55), v(0.26, 0.82, -0.47), 0.02, 1)
+    m.push_beveled_aabb(v(-0.26, 0.52, -0.14), v(-0.18, 0.82, -0.06), 0.02, 1)
+    m.push_beveled_aabb(v(0.18, 0.52, -0.14), v(0.26, 0.82, -0.06), 0.02, 1)
+    // Front cab wall
+    m.push_beveled_aabb(v(-0.26, 0.52, -0.12), v(0.26, 0.82, -0.06), 0.02, 1)
+    m
+}
+
+priv fn make_loco_yellow() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    // Turned funnel / smokestack
+    let stack = bloodshot.Mesh3D.lathe([
+        p(0.0, 0.0), p(0.08, 0.0), p(0.075, 0.14), p(0.115, 0.24),
+        p(0.12, 0.28), p(0.085, 0.29), p(0.07, 0.22), p(0.0, 0.22)
+    ], 24)
+    m.push_mesh(stack, bloodshot.Transform3D.at(v(0.0, 0.67, 0.40)))
+    // Cute rounded steam dome
+    let dome = bloodshot.Mesh3D.lathe([
+        p(0.0, 0.0), p(0.10, 0.0), p(0.10, 0.06), p(0.085, 0.11),
+        p(0.05, 0.14), p(0.0, 0.15)
+    ], 20)
+    m.push_mesh(dome, bloodshot.Transform3D.at(v(0.0, 0.68, 0.12)))
+    // Cheerful front headlight
+    let lamp = bloodshot.TubeOptions { r0: 0.085, r1: 0.075, segments: 18, cap: true }
+    m.push_tube(v(0.0, 0.52, 0.55), v(0.0, 0.52, 0.62), lamp)
+    m
+}
+
+// --- 2. Cargo Car Parts ---
+
+priv fn make_car_chassis() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    m.push_beveled_aabb(v(-0.27, 0.16, -0.52), v(0.27, 0.29, 0.52), 0.03, 2)
+    // Little wooden side pegs to hold cargo
+    m.push_beveled_aabb(v(-0.27, 0.28, -0.52), v(0.27, 0.37, -0.44), 0.02, 1)
+    m.push_beveled_aabb(v(-0.27, 0.28, 0.44), v(0.27, 0.37, 0.52), 0.02, 1)
+    m
+}
+
+priv fn make_cargo_block_yellow() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    m.push_beveled_aabb(v(-0.22, 0.29, -0.38), v(0.22, 0.55, 0.38), 0.035, 2)
+    m
+}
+
+priv fn make_cargo_block_green() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    // Cylindrical wooden log / barrel cargo on top
+    let log = bloodshot.TubeOptions { r0: 0.13, r1: 0.13, segments: 20, cap: true }
+    m.push_tube(v(0.0, 0.66, -0.32), v(0.0, 0.66, 0.32), log)
+    m
+}
+
+// --- 3. Passenger Coach Parts ---
+
+priv fn make_passenger_body() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    m.push_beveled_aabb(v(-0.26, 0.28, -0.50), v(0.26, 0.68, 0.50), 0.035, 2)
+    m
+}
+
+priv fn make_passenger_roof() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    m.push_beveled_aabb(v(-0.29, 0.66, -0.53), v(0.29, 0.77, 0.53), 0.045, 2)
+    m
+}
+
+priv fn make_passenger_stripe() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    // Sunny yellow windows/stripe band
+    m.push_beveled_aabb(v(-0.275, 0.44, -0.40), v(0.275, 0.58, -0.14), 0.02, 1)
+    m.push_beveled_aabb(v(-0.275, 0.44, 0.14), v(0.275, 0.58, 0.40), 0.02, 1)
+    m
+}
+
+// --- 4. Caboose Parts ---
+
+priv fn make_caboose_body() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    m.push_beveled_aabb(v(-0.26, 0.28, -0.44), v(0.26, 0.64, 0.44), 0.035, 2)
+    // Raised cupola on top
+    m.push_beveled_aabb(v(-0.20, 0.63, -0.18), v(0.20, 0.80, 0.18), 0.025, 2)
+    m
+}
+
+priv fn make_caboose_roof() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    m.push_beveled_aabb(v(-0.29, 0.62, -0.50), v(0.29, 0.69, 0.50), 0.025, 1)
+    m.push_beveled_aabb(v(-0.23, 0.78, -0.22), v(0.23, 0.85, 0.22), 0.025, 1)
+    m
+}
+
+// --- 5. Straight Track (2.0 long along Z, 0.80 wide along X, 2 wheel grooves) ---
+
+priv fn make_track_straight() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    // Solid base slab below groove bottom (y = 0.0 .. 0.095)
+    m.push_beveled_aabb(v(-0.40, 0.0, -1.0), v(0.40, 0.098, 1.0), 0.015, 1)
+    // Left outer rail lip (x = -0.40 .. -0.28)
+    m.push_beveled_aabb(v(-0.40, 0.09, -1.0), v(-0.28, 0.14, 1.0), 0.012, 1)
+    // Center wooden island (x = -0.16 .. +0.16)
+    m.push_beveled_aabb(v(-0.16, 0.09, -1.0), v(0.16, 0.14, 1.0), 0.012, 1)
+    // Right outer rail lip (x = +0.28 .. +0.40)
+    m.push_beveled_aabb(v(0.28, 0.09, -1.0), v(0.40, 0.14, 1.0), 0.012, 1)
+    // Classic BRIO wooden peg connector on +Z end
+    m.push_beveled_aabb(v(-0.055, 0.01, 0.98), v(0.055, 0.125, 1.12), 0.012, 1)
+    let peg_head = bloodshot.TubeOptions { r0: 0.095, r1: 0.095, segments: 18, cap: true }
+    m.push_tube(v(0.0, 0.01, 1.15), v(0.0, 0.125, 1.15), peg_head)
+    m
+}
+
+// --- 6. Curved 90-degree Track (connects East (1, 0) to South (0, 1), center at (1, 1), R = 1.0) ---
+
+priv fn make_track_curve() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    let segs: u64 = 24
+    // Base arc slab (y = 0 .. 0.095)
+    let base = bloodshot.Mesh3D.arc_shell(bloodshot.ArcShellOptions {
+        r_inner: 0.60, r_outer: 1.40, height: 0.095
+        start_rad: HALF_PI, sweep_rad: HALF_PI, segments: segs
+    })
+    m.push_mesh(base, bloodshot.Transform3D.at(v(1.0, 0.0475, 1.0)))
+    // Inner lip (r = 0.60 .. 0.72)
+    let inner = bloodshot.Mesh3D.arc_shell(bloodshot.ArcShellOptions {
+        r_inner: 0.60, r_outer: 0.72, height: 0.045
+        start_rad: HALF_PI, sweep_rad: HALF_PI, segments: segs
+    })
+    m.push_mesh(inner, bloodshot.Transform3D.at(v(1.0, 0.1175, 1.0)))
+    // Center island (r = 0.84 .. 1.16)
+    let mid = bloodshot.Mesh3D.arc_shell(bloodshot.ArcShellOptions {
+        r_inner: 0.84, r_outer: 1.16, height: 0.045
+        start_rad: HALF_PI, sweep_rad: HALF_PI, segments: segs
+    })
+    m.push_mesh(mid, bloodshot.Transform3D.at(v(1.0, 0.1175, 1.0)))
+    // Outer lip (r = 1.28 .. 1.40)
+    let outer = bloodshot.Mesh3D.arc_shell(bloodshot.ArcShellOptions {
+        r_inner: 1.28, r_outer: 1.40, height: 0.045
+        start_rad: HALF_PI, sweep_rad: HALF_PI, segments: segs
+    })
+    m.push_mesh(outer, bloodshot.Transform3D.at(v(1.0, 0.1175, 1.0)))
+    m
+}
+
+// --- 7. Wooden Toy Pine Tree ---
+
+priv fn make_tree_trunk() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    let trunk = bloodshot.TubeOptions { r0: 0.11, r1: 0.08, segments: 18, cap: true }
+    m.push_tube(v(0.0, 0.0, 0.0), v(0.0, 0.42, 0.0), trunk)
+    // Little round wooden stand base
+    let base = bloodshot.TubeOptions { r0: 0.24, r1: 0.22, segments: 20, cap: true }
+    m.push_tube(v(0.0, 0.0, 0.0), v(0.0, 0.06, 0.0), base)
+    m
+}
+
+priv fn make_tree_foliage() -> bloodshot.Mesh3D {
+    // Classic turned wooden 3-tier pine tree
+    bloodshot.Mesh3D.lathe([
+        p(0.0, 0.36), p(0.42, 0.36), p(0.44, 0.39), p(0.24, 0.78),
+        p(0.36, 0.78), p(0.37, 0.81), p(0.19, 1.16),
+        p(0.27, 1.16), p(0.28, 1.19), p(0.03, 1.56), p(0.0, 1.58)
+    ], 28)
+}
+
+// --- 8. Wooden Toy Station House ---
+
+priv fn make_station_walls() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    m.push_beveled_aabb(v(-0.55, 0.0, -0.42), v(0.55, 0.78, 0.42), 0.03, 2)
+    m
+}
+
+priv fn make_station_roof() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    // Stepped wooden gable roof blocks (chunky toy aesthetic)
+    m.push_beveled_aabb(v(-0.66, 0.74, -0.50), v(0.66, 0.88, 0.50), 0.03, 2)
+    m.push_beveled_aabb(v(-0.54, 0.86, -0.40), v(0.54, 1.00, 0.40), 0.03, 2)
+    m.push_beveled_aabb(v(-0.38, 0.98, -0.28), v(0.38, 1.12, 0.28), 0.03, 2)
+    m.push_beveled_aabb(v(-0.20, 1.10, -0.16), v(0.20, 1.22, 0.16), 0.03, 2)
+    // Chimney
+    m.push_beveled_aabb(v(0.24, 0.96, -0.20), v(0.42, 1.32, -0.02), 0.02, 1)
+    m
+}
+
+priv fn make_station_door() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    // Front door & two side windows
+    m.push_beveled_aabb(v(-0.15, 0.02, 0.40), v(0.15, 0.48, 0.45), 0.02, 1)
+    m.push_beveled_aabb(v(-0.44, 0.36, 0.40), v(-0.24, 0.58, 0.44), 0.02, 1)
+    m.push_beveled_aabb(v(0.24, 0.36, 0.40), v(0.44, 0.58, 0.44), 0.02, 1)
+    m
+}
+
+// --- 9. Wooden Bridge / Tunnel Portal (straddles a straight track) ---
+
+priv fn make_bridge_wood() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    // Left & right chunky wooden pillars
+    m.push_beveled_aabb(v(-0.68, 0.0, -0.78), v(-0.44, 1.06, 0.78), 0.03, 2)
+    m.push_beveled_aabb(v(0.44, 0.0, -0.78), v(0.68, 1.06, 0.78), 0.03, 2)
+    // Top wooden roof deck spanning the track
+    m.push_beveled_aabb(v(-0.72, 1.02, -0.82), v(0.72, 1.20, 0.82), 0.035, 2)
+    m
+}
+
+priv fn make_bridge_trim() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    // Bright red side railings on top of the bridge
+    m.push_beveled_aabb(v(-0.70, 1.18, -0.80), v(-0.56, 1.34, 0.80), 0.025, 1)
+    m.push_beveled_aabb(v(0.56, 1.18, -0.80), v(0.70, 1.34, 0.80), 0.025, 1)
+    m
+}
+
+// --- Rig ---
+
+@derive(Copy)
+pub struct ToyRig {
+    // Locomotive
+    priv loco_chassis: bloodshot.MeshId
+    priv loco_red: bloodshot.MeshId
+    priv loco_cab: bloodshot.MeshId
+    priv loco_yellow: bloodshot.MeshId
+    priv loco_wheels: bloodshot.MeshId
+    priv loco_hubs: bloodshot.MeshId
+    priv loco_mag: bloodshot.MeshId
+    // Cargo car
+    priv car_chassis: bloodshot.MeshId
+    priv car_wheels: bloodshot.MeshId
+    priv car_hubs: bloodshot.MeshId
+    priv car_mag: bloodshot.MeshId
+    priv cargo_yellow: bloodshot.MeshId
+    priv cargo_green: bloodshot.MeshId
+    // Passenger car
+    priv pass_body: bloodshot.MeshId
+    priv pass_roof: bloodshot.MeshId
+    priv pass_stripe: bloodshot.MeshId
+    // Caboose
+    priv caboose_body: bloodshot.MeshId
+    priv caboose_roof: bloodshot.MeshId
+    // Tracks
+    priv track_straight: bloodshot.MeshId
+    priv track_curve: bloodshot.MeshId
+    // Scenery
+    priv tree_trunk: bloodshot.MeshId
+    priv tree_foliage: bloodshot.MeshId
+    priv station_walls: bloodshot.MeshId
+    priv station_roof: bloodshot.MeshId
+    priv station_door: bloodshot.MeshId
+    priv bridge_wood: bloodshot.MeshId
+    priv bridge_trim: bloodshot.MeshId
+    // Studio
+    priv sweep: bloodshot.MeshId
+    priv card: bloodshot.MeshId
+}
+
+priv fn place_loco(r: ToyRig, mut s: bloodshot.Scene3D, xf: bloodshot.Transform3D) {
+    s.instance(r.loco_chassis, xf, mat_beechwood())
+    s.instance(r.loco_red, xf, mat_red_paint())
+    s.instance(r.loco_cab, xf, mat_blue_paint())
+    s.instance(r.loco_yellow, xf, mat_yellow_paint())
+    s.instance(r.loco_wheels, xf, mat_warm_wood())
+    s.instance(r.loco_hubs, xf, mat_red_paint())
+    s.instance(r.loco_mag, xf, mat_magnet())
+}
+
+priv fn place_cargo(r: ToyRig, mut s: bloodshot.Scene3D, xf: bloodshot.Transform3D) {
+    s.instance(r.car_chassis, xf, mat_beechwood())
+    s.instance(r.cargo_yellow, xf, mat_yellow_paint())
+    s.instance(r.cargo_green, xf, mat_green_paint())
+    s.instance(r.car_wheels, xf, mat_warm_wood())
+    s.instance(r.car_hubs, xf, mat_blue_paint())
+    s.instance(r.car_mag, xf, mat_magnet())
+}
+
+priv fn place_passenger(r: ToyRig, mut s: bloodshot.Scene3D, xf: bloodshot.Transform3D) {
+    s.instance(r.car_chassis, xf, mat_beechwood())
+    s.instance(r.pass_body, xf, mat_blue_paint())
+    s.instance(r.pass_roof, xf, mat_beechwood())
+    s.instance(r.pass_stripe, xf, mat_yellow_paint())
+    s.instance(r.car_wheels, xf, mat_warm_wood())
+    s.instance(r.car_hubs, xf, mat_yellow_paint())
+    s.instance(r.car_mag, xf, mat_magnet())
+}
+
+priv fn place_caboose(r: ToyRig, mut s: bloodshot.Scene3D, xf: bloodshot.Transform3D) {
+    s.instance(r.car_chassis, xf, mat_beechwood())
+    s.instance(r.caboose_body, xf, mat_orange_paint())
+    s.instance(r.caboose_roof, xf, mat_red_paint())
+    s.instance(r.car_wheels, xf, mat_warm_wood())
+    s.instance(r.car_hubs, xf, mat_red_paint())
+    s.instance(r.car_mag, xf, mat_magnet())
+}
+
+priv fn place_tree(r: ToyRig, mut s: bloodshot.Scene3D, xf: bloodshot.Transform3D) {
+    s.instance(r.tree_trunk, xf, mat_warm_wood())
+    s.instance(r.tree_foliage, xf, mat_green_paint())
+}
+
+priv fn place_station(r: ToyRig, mut s: bloodshot.Scene3D, xf: bloodshot.Transform3D) {
+    s.instance(r.station_walls, xf, mat_cream())
+    s.instance(r.station_roof, xf, mat_red_paint())
+    s.instance(r.station_door, xf, mat_yellow_paint())
+}
+
+priv fn place_bridge(r: ToyRig, mut s: bloodshot.Scene3D, xf: bloodshot.Transform3D) {
+    s.instance(r.bridge_wood, xf, mat_beechwood())
+    s.instance(r.bridge_trim, xf, mat_red_paint())
+}
+
+priv fn expose(r: ToyRig, frame_idx: u64, mut s: bloodshot.Scene3D) {
+    let eye = if frame_idx == 0 { v(3.8, 2.55, 4.4) } else { v(1.8, 1.3, 2.2) }
+    let aim = if frame_idx == 0 { v(0.0, 0.45, 0.0) } else { v(0.0, 0.4, 0.0) }
+    let dist = aim.sub(eye).length()
+    let cam = bloodshot.Camera3D.photograph(eye, aim, dist, 0.24, 0.45, 8.0)
+
+    s.begin_shutter(cam, cam, bloodshot.Trace3D {
+        spp: 24u32, bounces: 4u32, sample_key: .Some(42u64)
+        denoise_passes: 2u32, coverage_filter: 0.62
+        environment: v(0.45, 0.48, 0.52), exposure: 1.05
+    })
+
+    let id = bloodshot.Transform3D {}
+
+    if frame_idx == 0 {
+        // Sunny studio hero diorama!
+        s.instance(r.sweep, id, bloodshot.Material3D {
+            albedo: bloodshot.V3.srgb(244u8, 232u8, 210u8), roughness: 0.78
+        })
+        // Track loop pieces
+        s.instance(r.track_straight, bloodshot.Transform3D.at(v(0.0, 0.0, 0.0)).yaw(HALF_PI), mat_beechwood())
+        s.instance(r.track_straight, bloodshot.Transform3D.at(v(-2.0, 0.0, 0.0)).yaw(HALF_PI), mat_beechwood())
+        s.instance(r.track_straight, bloodshot.Transform3D.at(v(2.0, 0.0, 0.0)).yaw(HALF_PI), mat_beechwood())
+        // Train sitting in the track grooves (y = 0.095)
+        place_loco(r, mut s, bloodshot.Transform3D.at(v(1.15, 0.095, 0.0)).yaw(HALF_PI))
+        place_cargo(r, mut s, bloodshot.Transform3D.at(v(-0.22, 0.095, 0.0)).yaw(HALF_PI))
+        place_caboose(r, mut s, bloodshot.Transform3D.at(v(-1.48, 0.095, 0.0)).yaw(HALF_PI))
+        // Trees & station behind the track
+        place_station(r, mut s, bloodshot.Transform3D.at(v(-0.5, 0.0, -1.35)).yaw(0.12))
+        place_tree(r, mut s, bloodshot.Transform3D.at(v(1.3, 0.0, -1.2)))
+        place_tree(r, mut s, bloodshot.Transform3D.at(v(-1.95, 0.0, -1.1)).scaled(0.85, 0.85, 0.85))
+        place_tree(r, mut s, bloodshot.Transform3D.at(v(2.1, 0.0, -1.65)).scaled(1.1, 1.1, 1.1))
+        // Warm sunny key + soft sky fill
+        let up = v(0.0, 1.0, 0.0)
+        s.area_light(r.card, v(3.5, 5.2, 3.8), v(0.0, 0.4, 0.0), up, 3.8, 3.8, v(140.0, 128.0, 108.0))
+        s.area_light(r.card, v(-4.0, 3.4, 1.8), v(0.0, 0.4, 0.0), up, 3.0, 3.0, v(48.0, 62.0, 80.0))
+    } else if frame_idx == 1 {
+        place_loco(r, mut s, id)
+    } else if frame_idx == 2 {
+        place_cargo(r, mut s, id)
+    } else if frame_idx == 3 {
+        place_passenger(r, mut s, id)
+    } else if frame_idx == 4 {
+        place_caboose(r, mut s, id)
+    } else if frame_idx == 5 {
+        s.instance(r.track_straight, id, mat_beechwood())
+    } else if frame_idx == 6 {
+        s.instance(r.track_curve, id, mat_beechwood())
+    } else if frame_idx == 7 {
+        place_tree(r, mut s, id)
+    } else if frame_idx == 8 {
+        place_station(r, mut s, id)
+    } else {
+        place_bridge(r, mut s, id)
+    }
+}
+
+impl bloodshot.Painter for ToyRig {
+    fn draw(r: ToyRig, sample: bloodshot.Sample, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
+        v.stack("wood train", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut _v =>
+            // At 60fps, frame index = round(t_ns / 16_666_667)
+            let frame_idx = (sample.t_ns + 8_000_000u64) / 16_666_667u64
+            expose(r, frame_idx, mut stage.scene3d)
+            stage.set_cinema_grade(bloodshot.gpu.CinemaGrade {
+                log_contrast: 1.02, bloom_threshold: 1.6, bloom_intensity: 0.03
+                bloom_radius_px: 14.0, vignette: 0.08
+            })
+        }
+    }
+}
+
+pub fn wood_train_scene() -> bloodshot.Scene<ToyRig> fails { bloodshot.Error } {
+    let g = bloodshot.Geometry3D {}
+    let rig = ToyRig {
+        loco_chassis: g.add(make_loco_chassis())
+        loco_red: g.add(make_loco_red())
+        loco_cab: g.add(make_loco_cab())
+        loco_yellow: g.add(make_loco_yellow())
+        loco_wheels: g.add(make_wheels_mesh(0.36, -0.34))
+        loco_hubs: g.add(make_wheel_hubs(0.36, -0.34))
+        loco_mag: g.add(make_magnets(false, true, 0.60))
+
+        car_chassis: g.add(make_car_chassis())
+        car_wheels: g.add(make_wheels_mesh(0.30, -0.30))
+        car_hubs: g.add(make_wheel_hubs(0.30, -0.30))
+        car_mag: g.add(make_magnets(true, true, 0.52))
+        cargo_yellow: g.add(make_cargo_block_yellow())
+        cargo_green: g.add(make_cargo_block_green())
+
+        pass_body: g.add(make_passenger_body())
+        pass_roof: g.add(make_passenger_roof())
+        pass_stripe: g.add(make_passenger_stripe())
+
+        caboose_body: g.add(make_caboose_body())
+        caboose_roof: g.add(make_caboose_roof())
+
+        track_straight: g.add(make_track_straight())
+        track_curve: g.add(make_track_curve())
+
+        tree_trunk: g.add(make_tree_trunk())
+        tree_foliage: g.add(make_tree_foliage())
+        station_walls: g.add(make_station_walls())
+        station_roof: g.add(make_station_roof())
+        station_door: g.add(make_station_door())
+        bridge_wood: g.add(make_bridge_wood())
+        bridge_trim: g.add(make_bridge_trim())
+
+        sweep: g.add(bloodshot.Mesh3D.cyclorama(24.0, 10.0, -7.0, 3.6, 12.0))
+        card: g.add(bloodshot.Mesh3D.panel())
+    }
+    let seq = bloodshot.Seq.new()
+    let _ = seq.beat("Hero")
+    seq.seek(bloodshot.ms(200))
+    bloodshot.Scene<ToyRig> {
+        title: "Wood Train Set", duration_ns: bloodshot.ms(200), rig: move rig, geometry: move g
+        spec: bloodshot.CanvasSpec.hd1080p60(), tl: seq.compile_timeline()?, audio: []
+    }
+}
+
+@derive(Copy)
+priv struct NoParams {}
+
+priv fn bind_none(mut _p: bloodshot.FilmParams) -> Result<NoParams, bloodshot.Error> {
+    .Ok(NoParams {})
+}
+
+priv fn build_none(_s: NoParams) -> Result<bloodshot.Scene<ToyRig>, bloodshot.Error> {
+    try { .Ok(wood_train_scene()?) } catch { e => .Err(e) }
+}
+
+pub fn run(args: Vec<str>) -> u8 needs {
+    std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Clock,
+    ui.WindowHost, bloodshot.Host, bloodshot.TextHost
+} {
+    bloodshot.run_parametric_cli(args, bind_none, build_none)
+}
+
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost } {
+        run(std.os.args())
+    }
+}

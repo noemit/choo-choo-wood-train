@@ -1,0 +1,6 @@
+bloodshot_studio/
+.vercel/
+web/.vercel/
+train_engine/target/
+web/assets/*_preview.png
+.DS_Store
