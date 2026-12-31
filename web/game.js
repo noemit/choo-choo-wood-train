@@ -632,11 +632,12 @@ async function main() {
       let desiredFov = 44;
 
       if (this.shotType === 0) {
-        // 0: Cab Ride (Driver POV perched right above the locomotive roof looking down the rails)
+        // 0: Cab Ride (Driver POV perched right above the locomotive roof looking down the rails & over bridges!)
         desiredPos.set(lx - fwdX * 0.45, ly + 1.18, lz - fwdZ * 0.45);
         const ax = wasm.game_eval_ahead(gameHandle, 2.8, 0);
+        const ay = wasm.game_eval_ahead(gameHandle, 2.8, 1);
         const az = wasm.game_eval_ahead(gameHandle, 2.8, 2);
-        desiredLook.set(ax, ly + 0.42, az);
+        desiredLook.set(ax, ay + 0.35, az);
         desiredFov = 54;
       } else if (this.shotType === 1) {
         // 1: Low-Altitude Tracking Drone (sweeping parallel to the train with organic drift)
@@ -675,8 +676,9 @@ async function main() {
         // 5: Reverse Nose Glide (floating ahead of the locomotive looking back at the headlight & cars)
         const ahead = 2.6 + Math.sin(u * Math.PI) * 0.8;
         const ax = wasm.game_eval_ahead(gameHandle, ahead, 0);
+        const ay = wasm.game_eval_ahead(gameHandle, ahead, 1);
         const az = wasm.game_eval_ahead(gameHandle, ahead, 2);
-        desiredPos.set(ax + rightX * this.side * 0.85, ly + 1.15 + u * 0.55, az + rightZ * this.side * 0.85);
+        desiredPos.set(ax + rightX * this.side * 0.85, ay + 1.05 + u * 0.55, az + rightZ * this.side * 0.85);
         desiredLook.set(lx, ly + 0.48, lz);
         desiredFov = 42;
       }
@@ -728,12 +730,13 @@ async function main() {
 
   btnCrazy.addEventListener('click', () => {
     sound.unlock();
-    const seed = ((Date.now() & 0xFFFFFFFF) ^ Math.floor(Math.random() * 0xFFFFFFFF)) >>> 0;
-    wasm.game_crazy_mode(gameHandle, seed);
-    syncTrainMeshes();
-    syncWorldFromWasm();
+    wasm.game_start(gameHandle);
     updateStartStopUI();
-    crazyDirector.enter();
+    if (crazyDirector.active) {
+      crazyDirector.pickNextShot(false);
+    } else {
+      crazyDirector.enter();
+    }
   });
 
   // --- Touch Anywhere on Screen: Tap to Build/Remove Track, Tap & Hold Track for Raised Bridge! ---

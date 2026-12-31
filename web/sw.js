@@ -1,4 +1,4 @@
-const CACHE_NAME = 'wood-train-v5';
+const CACHE_NAME = 'wood-train-v6';
 const PRECACHE = [
   './',
   './index.html',
