@@ -1,4 +1,4 @@
-const CACHE_NAME = 'wood-train-v6';
+const CACHE_NAME = 'wood-train-v7';
 const PRECACHE = [
   './',
   './index.html',
@@ -34,20 +34,18 @@ self.addEventListener('activate', (event) => {
   );
 });
 
+// Network-first so deploys appear immediately on refresh, with offline cache fallback!
 self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
   event.respondWith(
-    caches.match(event.request).then((cached) => {
-      const networkFetch = fetch(event.request)
-        .then((resp) => {
-          if (resp && resp.status === 200) {
-            const copy = resp.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
-          }
-          return resp;
-        })
-        .catch(() => cached);
-      return cached || networkFetch;
-    })
+    fetch(event.request)
+      .then((resp) => {
+        if (resp && resp.status === 200) {
+          const copy = resp.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
+        }
+        return resp;
+      })
+      .catch(() => caches.match(event.request))
   );
 });

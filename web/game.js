@@ -502,11 +502,14 @@ async function main() {
       const exitDir = Math.round(wasm.game_track_info(gameHandle, i, 6));
 
       if (bridgeMode > 0) {
-        trackGroup.add(buildRaisedBridgeGroup(kind, x, z, entryDir, exitDir, bridgeMode));
+        const bg = buildRaisedBridgeGroup(kind, x, z, entryDir, exitDir, bridgeMode);
+        bg.traverse((obj) => { obj.userData.trackCoord = { x, z }; });
+        trackGroup.add(bg);
       } else {
         const piece = (kind < 0.5 ? models.track_straight : models.track_curve).clone(true);
         piece.position.set(x, 0, z);
         piece.rotation.y = rot;
+        piece.traverse((obj) => { obj.userData.trackCoord = { x, z }; });
         trackGroup.add(piece);
       }
     }
@@ -770,12 +773,32 @@ async function main() {
     }
   }
 
-  function screenToGround(clientX, clientY) {
+  function setRayFromClient(clientX, clientY) {
     const rect = renderer.domElement.getBoundingClientRect();
     pointer.x = ((clientX - rect.left) / rect.width) * 2 - 1;
     pointer.y = -((clientY - rect.top) / rect.height) * 2 + 1;
     raycaster.setFromCamera(pointer, camera);
-    return raycaster.ray.intersectPlane(groundPlane, hitPoint);
+  }
+
+  // Hit-test 3D track & bridge meshes directly first (fixes parallax on raised bridges!),
+  // then fall back to the ground plane (y = 0) for empty space.
+  function pickTrackOrGround(clientX, clientY) {
+    setRayFromClient(clientX, clientY);
+    const trackHits = raycaster.intersectObjects(trackGroup.children, true);
+    for (const hit of trackHits) {
+      let obj = hit.object;
+      while (obj) {
+        if (obj.userData && obj.userData.trackCoord) {
+          return { x: obj.userData.trackCoord.x, z: obj.userData.trackCoord.z, onTrack: true };
+        }
+        obj = obj.parent;
+      }
+    }
+    if (raycaster.ray.intersectPlane(groundPlane, hitPoint)) {
+      const onTrack = wasm.game_has_track_at(gameHandle, hitPoint.x, hitPoint.z) === 1;
+      return { x: hitPoint.x, z: hitPoint.z, onTrack };
+    }
+    return null;
   }
 
   renderer.domElement.addEventListener('pointerdown', (e) => {
@@ -789,49 +812,48 @@ async function main() {
     holdHandled = false;
     clearHold();
 
-    // If holding on an existing track piece, charge up a raised bridge!
-    if (screenToGround(e.clientX, e.clientY)) {
-      const hx = hitPoint.x;
-      const hz = hitPoint.z;
-      if (wasm.game_has_track_at(gameHandle, hx, hz) === 1) {
-        const gx = Math.round(hx / 2) * 2;
-        const gz = Math.round(hz / 2) * 2;
-        holdIndicator = new THREE.Mesh(holdRingGeo, holdRingMat);
-        holdIndicator.position.set(gx, 0.22, gz);
-        holdIndicator.scale.setScalar(0.5);
-        rippleGroup.add(holdIndicator);
+    // If holding on an existing track or bridge piece, charge up a raised bridge toggle!
+    const pick = pickTrackOrGround(e.clientX, e.clientY);
+    if (pick && pick.onTrack) {
+      const hx = pick.x;
+      const hz = pick.z;
+      const gx = Math.round(hx / 2) * 2;
+      const gz = Math.round(hz / 2) * 2;
+      holdIndicator = new THREE.Mesh(holdRingGeo, holdRingMat);
+      holdIndicator.position.set(gx, 0.24, gz);
+      holdIndicator.scale.setScalar(0.5);
+      rippleGroup.add(holdIndicator);
 
-        holdTimer = setTimeout(() => {
-          holdTimer = null;
-          if (holdIndicator) {
-            rippleGroup.remove(holdIndicator);
-            holdIndicator = null;
-          }
-          const bres = wasm.game_toggle_bridge_world(gameHandle, hx, hz);
-          if (bres !== 0) {
-            holdHandled = true;
-            sound.playBridgePop(bres === 1);
-            spawnRipple(gx, gz, bres === 1 ? '#ffcf33' : '#6ec0ff');
-            syncWorldFromWasm();
-          }
-        }, 400);
-      }
+      holdTimer = setTimeout(() => {
+        holdTimer = null;
+        if (holdIndicator) {
+          rippleGroup.remove(holdIndicator);
+          holdIndicator = null;
+        }
+        const bres = wasm.game_toggle_bridge_world(gameHandle, hx, hz);
+        if (bres !== 0) {
+          holdHandled = true;
+          sound.playBridgePop(bres === 1);
+          spawnRipple(gx, gz, bres === 1 ? '#ffcf33' : '#6ec0ff');
+          syncWorldFromWasm();
+        }
+      }, 350);
     }
-  });
+  }, { capture: true });
 
   renderer.domElement.addEventListener('pointermove', (e) => {
     const start = activePointers.get(e.pointerId);
     if (!start) return;
-    if (Math.hypot(e.clientX - start.x, e.clientY - start.y) > 22) {
+    if (Math.hypot(e.clientX - start.x, e.clientY - start.y) > 36) {
       clearHold();
     }
-  });
+  }, { capture: true });
 
   renderer.domElement.addEventListener('pointercancel', (e) => {
     activePointers.delete(e.pointerId);
     clearHold();
     if (activePointers.size === 0) multiTouchGesture = false;
-  });
+  }, { capture: true });
 
   renderer.domElement.addEventListener('pointerup', (e) => {
     const start = activePointers.get(e.pointerId);
@@ -849,21 +871,22 @@ async function main() {
 
     const dist = Math.hypot(e.clientX - start.x, e.clientY - start.y);
     const elapsed = performance.now() - start.t;
-    if (dist > 24 || elapsed > 550) return; // Dragging/orbiting camera, not a tap
+    if (dist > 28 || elapsed > 550) return; // Dragging/orbiting camera, not a tap
 
-    if (screenToGround(e.clientX, e.clientY)) {
-      const res = wasm.game_touch_world(gameHandle, hitPoint.x, hitPoint.z);
+    const pick = pickTrackOrGround(e.clientX, e.clientY);
+    if (pick) {
+      const res = wasm.game_touch_world(gameHandle, pick.x, pick.z);
       if (res === 1) {
         sound.playClack(1.35);
-        spawnRipple(Math.round(hitPoint.x / 2) * 2, Math.round(hitPoint.z / 2) * 2, '#57d16b');
+        spawnRipple(Math.round(pick.x / 2) * 2, Math.round(pick.z / 2) * 2, '#57d16b');
         syncWorldFromWasm();
       } else if (res === -1) {
         sound.playClack(0.78);
-        spawnRipple(Math.round(hitPoint.x / 2) * 2, Math.round(hitPoint.z / 2) * 2, '#f06458');
+        spawnRipple(Math.round(pick.x / 2) * 2, Math.round(pick.z / 2) * 2, '#f06458');
         syncWorldFromWasm();
       }
     }
-  });
+  }, { capture: true });
 
   window.addEventListener('resize', () => {
     fitCameraToAspect();
