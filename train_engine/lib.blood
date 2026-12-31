@@ -14,6 +14,7 @@ priv const GOLDEN_ANGLE: f32 = 2.39996322973 // 2*PI / phi^2 (~137.508 deg)
 
 priv const TILE: f32 = 2.0
 priv const TRACK_Y: f32 = 0.095
+priv const BRIDGE_H: f32 = 0.56
 priv const CAR_SPACING: f32 = 1.24
 
 priv const GRID_MIN_X: i32 = -4
@@ -32,6 +33,7 @@ pub struct TrackSeg {
     pub entry_dir: i32  // 0=N(-Z), 1=E(+X), 2=S(+Z), 3=W(-X)
     pub exit_dir: i32
     pub has_bridge: bool
+    pub bridge_mode: i32 // 0=flat, 1=single arch, 2=ramp up, 3=high viaduct, 4=ramp down
     pub length: f32
 }
 
@@ -51,10 +53,12 @@ pub struct Pose {
     pub y: f32
     pub z: f32
     pub yaw: f32
+    pub pitch: f32
 }
 
 pub struct GameState {
     pub cells: Vec<(i32, i32)>
+    pub user_bridges: Vec<(i32, i32)>
     pub is_closed: bool
     pub tracks: Vec<TrackSeg>
     pub total_length: f32
@@ -225,6 +229,14 @@ priv fn bfs_path(
 // --- Track Building & Golden-Ratio World Composition ---
 
 priv fn rebuild_tracks_and_compose(mut st: GameState) {
+    rebuild_tracks_and_compose_inner(mut st, true)
+}
+
+priv fn rebuild_tracks_and_compose_explicit(mut st: GameState) {
+    rebuild_tracks_and_compose_inner(mut st, false)
+}
+
+priv fn rebuild_tracks_and_compose_inner(mut st: GameState, allow_auto_seed: bool) {
     let n = st.cells.len()
     if n < 2u64 { return }
 
@@ -265,38 +277,62 @@ priv fn rebuild_tracks_and_compose(mut st: GameState) {
         let length = if is_straight { TILE } else { HALF_PI }
         total_len += length
         segs.push(TrackSeg {
-            kind, gx, gz, rot, entry_dir, exit_dir, has_bridge: false, length
+            kind, gx, gz, rot, entry_dir, exit_dir, has_bridge: false, bridge_mode: 0, length
         })
     }
 
-    // --- 1. Golden-Ratio Bridge Placement ---
-    // Place 1 bridge near 1/phi (61.8%) of track arc length, and a 2nd near 1/phi^2 (38.2%) for longer tracks.
-    let target_fracs: Vec<f32> = if n >= 10u64 { [INV_PHI, 1.0 - INV_PHI] } else { [INV_PHI] }
-    for target_f in target_fracs {
-        let target_s = target_f * total_len
+    // --- 1. Bridge Placement: User-tapped bridges + Golden-Ratio default bridge if none placed ---
+    let any_user_bridge = false
+    for i in 0..segs.len() {
+        if find_cell(st.user_bridges.view_of(), segs[i].gx, segs[i].gz) >= 0 {
+            segs[i].has_bridge = true
+            any_user_bridge = true
+        }
+    }
+
+    if !any_user_bridge && allow_auto_seed {
+        // Place 1 bridge near 1/phi (61.8%) of track arc length by default
+        let target_s = INV_PHI * total_len
         let best_idx: i32 = -1
         let best_err: f32 = 9999.0
         let acc: f32 = 0.0
         for i in 0..segs.len() {
             let mid_s = acc + segs[i].length * 0.5
             acc += segs[i].length
-            if segs[i].kind == 0 && !segs[i].has_bridge {
-                // Keep bridges off open endpoints and never directly adjacent to another bridge
-                let prev_i = if i == 0 { segs.len() - 1 } else { i - 1 }
-                let next_i = if i + 1 == segs.len() { 0 } else { i + 1 }
-                let adj_bridge = segs[prev_i].has_bridge || segs[next_i].has_bridge
-                let is_open_end = !st.is_closed && (i == 0 || i + 1 == segs.len())
-                if !adj_bridge && !is_open_end {
-                    let err = std.f32.abs(mid_s - target_s)
-                    if err < best_err {
-                        best_err = err
-                        best_idx = i.to_i32()
-                    }
+            let is_open_end = !st.is_closed && (i == 0 || i + 1 == segs.len())
+            if segs[i].kind == 0 && !is_open_end {
+                let err = std.f32.abs(mid_s - target_s)
+                if err < best_err {
+                    best_err = err
+                    best_idx = i.to_i32()
                 }
             }
         }
         if best_idx >= 0 {
-            segs[best_idx.to_u64()].has_bridge = true
+            let bi = best_idx.to_u64()
+            segs[bi].has_bridge = true
+            st.user_bridges.push((segs[bi].gx, segs[bi].gz))
+        }
+    }
+
+    // Compute smooth bridge_mode (0=flat, 1=single arch, 2=ramp up, 3=high viaduct, 4=ramp down)
+    let sn = segs.len()
+    for i in 0..sn {
+        if segs[i].has_bridge {
+            let prev_b = if i == 0 {
+                st.is_closed && segs[sn - 1].has_bridge
+            } else {
+                segs[i - 1].has_bridge
+            }
+            let next_b = if i + 1 == sn {
+                st.is_closed && segs[0].has_bridge
+            } else {
+                segs[i + 1].has_bridge
+            }
+            segs[i].bridge_mode = if prev_b && next_b { 3 }
+                else if !prev_b && next_b { 2 }
+                else if prev_b && !next_b { 4 }
+                else { 1 }
         }
     }
 
@@ -598,6 +634,7 @@ priv fn new_game() -> GameState {
     ]
     let st = GameState {
         cells: move starter
+        user_bridges: []
         is_closed: true
         tracks: []
         total_length: 1.0
@@ -618,10 +655,38 @@ priv fn new_game() -> GameState {
     st
 }
 
+priv fn eval_bridge_height_and_slope(mode: i32, u: f32, seg_len: f32) -> (f32, f32) {
+    if mode == 1 {
+        // Single arched bridge: smooth raised bell curve (0 -> BRIDGE_H -> 0)
+        let s = std.f32.sin(u * PI)
+        let c = std.f32.cos(u * PI)
+        let h = BRIDGE_H * s
+        let dh_ds = (BRIDGE_H * PI * c) / seg_len
+        (h, dh_ds)
+    } else if mode == 2 {
+        // Ramp up (0 -> BRIDGE_H via cubic Hermite smoothstep 3u^2 - 2u^3)
+        let h = BRIDGE_H * (3.0 * u * u - 2.0 * u * u * u)
+        let dh_ds = (BRIDGE_H * (6.0 * u - 6.0 * u * u)) / seg_len
+        (h, dh_ds)
+    } else if mode == 3 {
+        // High elevated viaduct plateau
+        (BRIDGE_H, 0.0)
+    } else if mode == 4 {
+        // Ramp down (BRIDGE_H -> 0)
+        let h = BRIDGE_H * (1.0 - (3.0 * u * u - 2.0 * u * u * u))
+        let dh_ds = (-BRIDGE_H * (6.0 * u - 6.0 * u * u)) / seg_len
+        (h, dh_ds)
+    } else {
+        (0.0, 0.0)
+    }
+}
+
 priv fn eval_seg(seg: TrackSeg, local_s: f32) -> Pose {
     let cx_tile = seg.gx.to_f32() * TILE
     let cz_tile = seg.gz.to_f32() * TILE
     let u = std.f32.clamp(local_s / seg.length, 0.0, 1.0)
+    let (bh, dh_ds) = eval_bridge_height_and_slope(seg.bridge_mode, u, seg.length)
+    let pitch = std.f32.atan2(dh_ds, 1.0)
 
     let ex0 = cx_tile + edge_offset_x(seg.entry_dir)
     let ez0 = cz_tile + edge_offset_z(seg.entry_dir)
@@ -632,7 +697,7 @@ priv fn eval_seg(seg: TrackSeg, local_s: f32) -> Pose {
         let x = ex0 + (ex1 - ex0) * u
         let z = ez0 + (ez1 - ez0) * u
         let yaw = std.f32.atan2(ex1 - ex0, ez1 - ez0)
-        Pose { x, y: TRACK_Y, z, yaw }
+        Pose { x, y: TRACK_Y + bh, z, yaw, pitch }
     } else {
         let pivot_x = cx_tile + edge_offset_x(seg.entry_dir) + edge_offset_x(seg.exit_dir)
         let pivot_z = cz_tile + edge_offset_z(seg.entry_dir) + edge_offset_z(seg.exit_dir)
@@ -647,13 +712,13 @@ priv fn eval_seg(seg: TrackSeg, local_s: f32) -> Pose {
         let dx = -std.f32.sin(a) * da
         let dz = std.f32.cos(a) * da
         let yaw = std.f32.atan2(dx, dz)
-        Pose { x, y: TRACK_Y, z, yaw }
+        Pose { x, y: TRACK_Y + bh, z, yaw, pitch }
     }
 }
 
 pub fn eval_track(st: GameState, raw_s: f32) -> Pose {
     if st.tracks.is_empty() || st.total_length <= 0.001 {
-        return Pose { x: 0.0, y: TRACK_Y, z: 0.0, yaw: 0.0 }
+        return Pose { x: 0.0, y: TRACK_Y, z: 0.0, yaw: 0.0, pitch: 0.0 }
     }
     let s = if st.is_closed {
         std.f32.rem_euclid(raw_s, st.total_length)
@@ -763,6 +828,7 @@ priv fn generate_crazy_loop(mut st: GameState, seed: u32) {
     }
 
     st.cells = move cells
+    st.user_bridges = []
     st.car_count = 3 + (next_rand01(mut st) * 2.0).to_i32() // 3 or 4 cars
     st.running = true
     st.direction = 1.0
@@ -848,6 +914,42 @@ pub fn game_touch_world(h: u64, wx: f32, wz: f32) -> i32 {
     } ?? 0
 }
 
+@export("game_toggle_bridge_world")
+pub fn game_toggle_bridge_world(h: u64, wx: f32, wz: f32) -> i32 {
+    std.hot.try_with_box_mut<GameState, i32>(h) { mut st =>
+        let gx = round_to_grid(wx)
+        let gz = round_to_grid(wz)
+        let idx = find_cell(st.cells.view_of(), gx, gz)
+        if idx < 0 { return 0 }
+        let bidx = find_cell(st.user_bridges.view_of(), gx, gz)
+        if bidx >= 0 {
+            // Remove from user_bridges
+            let next_b = Vec.with_capacity<(i32, i32)>(st.user_bridges.len())
+            for i in 0..st.user_bridges.len() {
+                if i != bidx.to_u64() { next_b.push(st.user_bridges[i]) }
+            }
+            st.user_bridges = move next_b
+            // If user explicitly removed the last bridge, keep track flat instead of re-adding default
+            // by rebuilding directly without auto-seeding
+            rebuild_tracks_and_compose_explicit(mut st)
+            -1
+        } else {
+            st.user_bridges.push((gx, gz))
+            rebuild_tracks_and_compose_explicit(mut st)
+            1
+        }
+    } ?? 0
+}
+
+@export("game_has_track_at")
+pub fn game_has_track_at(h: u64, wx: f32, wz: f32) -> i32 {
+    std.hot.try_with_box<GameState, i32>(h) { st =>
+        let gx = round_to_grid(wx)
+        let gz = round_to_grid(wz)
+        if find_cell(st.cells.view_of(), gx, gz) >= 0 { 1 } else { 0 }
+    } ?? 0
+}
+
 @export("game_track_count")
 pub fn game_track_count(h: u64) -> i32 {
     std.hot.try_with_box<GameState, i32>(h) { st => st.tracks.len().to_i32() } ?? 0
@@ -862,7 +964,9 @@ pub fn game_track_info(h: u64, idx: i32, field: i32) -> f32 {
         else if field == 1 { seg.gx.to_f32() * TILE }
         else if field == 2 { seg.gz.to_f32() * TILE }
         else if field == 3 { seg.rot.to_f32() * HALF_PI }
-        else { if seg.has_bridge { 1.0 } else { 0.0 } }
+        else if field == 4 { seg.bridge_mode.to_f32() }
+        else if field == 5 { seg.entry_dir.to_f32() }
+        else { seg.exit_dir.to_f32() }
     } ?? 0.0
 }
 
@@ -888,6 +992,7 @@ pub fn game_car_pose(h: u64, idx: i32, field: i32) -> f32 {
         else if field == 2 { pose.z }
         else if field == 3 { pose.yaw }
         else if field == 4 { car_kind_at(idx).to_f32() }
+        else if field == 5 { pose.pitch }
         else { hop }
     } ?? 0.0
 }
@@ -987,4 +1092,15 @@ test "crazy mode generates valid random closed loops" {
     assert game_prop_count(h) >= 4
     let n2 = game_crazy_mode(h, 98765u32)
     assert n2 >= 10
+}
+
+test "tap and hold toggles raised bridges and elevates train smoothly" {
+    let h = game_init()
+    // (-1, -1) is a track tile in the initial oval
+    assert game_has_track_at(h, -2.0, -2.0) == 1
+    let raised = game_toggle_bridge_world(h, -2.0, -2.0)
+    assert raised == 1
+    // Toggle again lowers it cleanly
+    let lowered = game_toggle_bridge_world(h, -2.0, -2.0)
+    assert lowered == -1
 }

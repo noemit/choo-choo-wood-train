@@ -81,6 +81,29 @@ class ToySound {
     osc.stop(now + 0.08);
   }
 
+  // Cheerful rising/falling wooden chime when raising or lowering a bridge
+  playBridgePop(raised = true) {
+    this.unlock();
+    if (!this.ctx) return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    const notes = raised ? [392.0, 523.25, 659.25] : [523.25, 392.0];
+    notes.forEach((freq, idx) => {
+      const t = now + idx * 0.055;
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, t);
+      g.gain.setValueAtTime(0.001, t);
+      g.gain.linearRampToValueAtTime(0.22, t + 0.015);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.16);
+      osc.connect(g);
+      g.connect(ctx.destination);
+      osc.start(t);
+      osc.stop(t + 0.18);
+    });
+  }
+
   // Soft wooden chug synced to Blood WASM chug_phase
   maybeChug(chugPhase, speed) {
     if (!this.ctx || Math.abs(speed) < 0.15) return;
@@ -341,6 +364,122 @@ async function main() {
     ripples.push({ mesh, age: 0, life: 0.42 });
   }
 
+  // --- Raised Wooden Bridge Mesh Builder (matches Bloodshot beechwood & red paint) ---
+  const BRIDGE_H = 0.56;
+  const matBridgeWood = new THREE.MeshStandardMaterial({ color: '#e2ba84', roughness: 0.46, metalness: 0.02 });
+  const matBridgeGroove = new THREE.MeshStandardMaterial({ color: '#c28e56', roughness: 0.55, metalness: 0.02 });
+  const matBridgeRed = new THREE.MeshStandardMaterial({ color: '#e03630', roughness: 0.28, metalness: 0.05 });
+
+  function edgeOff(dir) {
+    if (dir === 0) return [0, -1];
+    if (dir === 1) return [1, 0];
+    if (dir === 2) return [0, 1];
+    return [-1, 0];
+  }
+
+  function evalBridgeY(mode, u, segLen) {
+    if (mode === 1) {
+      return [BRIDGE_H * Math.sin(u * Math.PI), (BRIDGE_H * Math.PI * Math.cos(u * Math.PI)) / segLen];
+    } else if (mode === 2) {
+      return [BRIDGE_H * (3 * u * u - 2 * u * u * u), (BRIDGE_H * (6 * u - 6 * u * u)) / segLen];
+    } else if (mode === 3) {
+      return [BRIDGE_H, 0];
+    } else if (mode === 4) {
+      return [BRIDGE_H * (1 - (3 * u * u - 2 * u * u * u)), (-BRIDGE_H * (6 * u - 6 * u * u)) / segLen];
+    }
+    return [0, 0];
+  }
+
+  function buildRaisedBridgeGroup(kind, cx, cz, entryDir, exitDir, mode) {
+    const grp = new THREE.Group();
+    const segLen = kind < 0.5 ? 2.0 : Math.PI * 0.5;
+    const [ex0, ez0] = edgeOff(entryDir);
+    const [ex1, ez1] = edgeOff(exitDir);
+    const p0x = cx + ex0, p0z = cz + ez0;
+    const p1x = cx + ex1, p1z = cz + ez1;
+
+    const steps = 10;
+    const sliceLen = (segLen / steps) * 1.12;
+    const deckGeo = new THREE.BoxGeometry(0.84, 0.14, sliceLen);
+    const grooveGeo = new THREE.BoxGeometry(0.11, 0.02, sliceLen);
+    const railGeo = new THREE.BoxGeometry(0.08, 0.16, sliceLen);
+
+    let pivotX = cx + ex0 + ex1;
+    let pivotZ = cz + ez0 + ez1;
+    let a0 = Math.atan2(p0z - pivotZ, p0x - pivotX);
+    let a1 = Math.atan2(p1z - pivotZ, p1x - pivotX);
+    let da = a1 - a0;
+    if (da > Math.PI) da -= 2 * Math.PI;
+    if (da < -Math.PI) da += 2 * Math.PI;
+
+    for (let s = 0; s < steps; s++) {
+      const u = (s + 0.5) / steps;
+      const [bh, dhds] = evalBridgeY(mode, u, segLen);
+      const pitch = Math.atan2(dhds, 1.0);
+      let x, z, yaw;
+      if (kind < 0.5) {
+        x = p0x + (p1x - p0x) * u;
+        z = p0z + (p1z - p0z) * u;
+        yaw = Math.atan2(p1x - p0x, p1z - p0z);
+      } else {
+        const a = a0 + da * u;
+        x = pivotX + Math.cos(a);
+        z = pivotZ + Math.sin(a);
+        yaw = Math.atan2(-Math.sin(a) * da, Math.cos(a) * da);
+      }
+
+      const slice = new THREE.Group();
+      slice.position.set(x, bh + 0.04, z);
+      slice.rotation.order = 'YXZ';
+      slice.rotation.y = yaw;
+      slice.rotation.x = -pitch;
+
+      const deck = new THREE.Mesh(deckGeo, matBridgeWood);
+      deck.castShadow = true;
+      deck.receiveShadow = true;
+      slice.add(deck);
+
+      // Two recessed wooden wheel groove stripes
+      for (const gx of [-0.22, 0.22]) {
+        const gMesh = new THREE.Mesh(grooveGeo, matBridgeGroove);
+        gMesh.position.set(gx, 0.068, 0);
+        slice.add(gMesh);
+      }
+
+      // Bright cherry-red wooden bridge railings on both sides
+      for (const rx of [-0.41, 0.41]) {
+        const rail = new THREE.Mesh(railGeo, matBridgeRed);
+        rail.position.set(rx, 0.13, 0);
+        rail.castShadow = true;
+        slice.add(rail);
+      }
+
+      grp.add(slice);
+
+      // Chunky beechwood support piers underneath elevated sections
+      const placePier =
+        (mode === 1 && (s === 2 || s === 7)) ||
+        (mode === 2 && s === 7) ||
+        (mode === 4 && s === 2) ||
+        (mode === 3 && (s === 2 || s === 7));
+      if (placePier && bh > 0.16) {
+        const pierH = bh + 0.04;
+        const pierGeo = new THREE.BoxGeometry(0.18, pierH, 0.22);
+        for (const px of [-0.32, 0.32]) {
+          const pier = new THREE.Mesh(pierGeo, matBridgeWood);
+          const wx = x + Math.cos(yaw) * px;
+          const wz = z - Math.sin(yaw) * px;
+          pier.position.set(wx, pierH * 0.5, wz);
+          pier.rotation.y = yaw;
+          pier.castShadow = true;
+          pier.receiveShadow = true;
+          grp.add(pier);
+        }
+      }
+    }
+    return grp;
+  }
+
   // --- Sync World from Blood WASM ---
   let propMeshes = [];
   let lastTrackVersion = -1;
@@ -350,7 +489,7 @@ async function main() {
     if (ver === lastTrackVersion) return;
     lastTrackVersion = ver;
 
-    // Rebuild tracks + golden-ratio bridges
+    // Rebuild tracks + raised wooden bridges
     trackGroup.clear();
     const tn = wasm.game_track_count(gameHandle);
     for (let i = 0; i < tn; i++) {
@@ -358,18 +497,17 @@ async function main() {
       const x = wasm.game_track_info(gameHandle, i, 1);
       const z = wasm.game_track_info(gameHandle, i, 2);
       const rot = wasm.game_track_info(gameHandle, i, 3);
-      const hasBridge = wasm.game_track_info(gameHandle, i, 4) > 0.5;
+      const bridgeMode = Math.round(wasm.game_track_info(gameHandle, i, 4));
+      const entryDir = Math.round(wasm.game_track_info(gameHandle, i, 5));
+      const exitDir = Math.round(wasm.game_track_info(gameHandle, i, 6));
 
-      const piece = (kind < 0.5 ? models.track_straight : models.track_curve).clone(true);
-      piece.position.set(x, 0, z);
-      piece.rotation.y = rot;
-      trackGroup.add(piece);
-
-      if (hasBridge) {
-        const bridge = models.bridge.clone(true);
-        bridge.position.set(x, 0, z);
-        bridge.rotation.y = rot;
-        trackGroup.add(bridge);
+      if (bridgeMode > 0) {
+        trackGroup.add(buildRaisedBridgeGroup(kind, x, z, entryDir, exitDir, bridgeMode));
+      } else {
+        const piece = (kind < 0.5 ? models.track_straight : models.track_curve).clone(true);
+        piece.position.set(x, 0, z);
+        piece.rotation.y = rot;
+        trackGroup.add(piece);
       }
     }
 
@@ -598,30 +736,108 @@ async function main() {
     crazyDirector.enter();
   });
 
-  // --- Touch Anywhere on Screen: Add Track or Remove Existing Track ---
+  // --- Touch Anywhere on Screen: Tap to Build/Remove Track, Tap & Hold Track for Raised Bridge! ---
   const raycaster = new THREE.Raycaster();
   const pointer = new THREE.Vector2();
   const groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
   const hitPoint = new THREE.Vector3();
   const activePointers = new Map();
   let multiTouchGesture = false;
+  let holdTimer = null;
+  let holdHandled = false;
+  let holdIndicator = null;
+
+  const holdRingGeo = new THREE.RingGeometry(0.45, 0.72, 32);
+  holdRingGeo.rotateX(-Math.PI / 2);
+  const holdRingMat = new THREE.MeshBasicMaterial({
+    color: '#ffcf33',
+    transparent: true,
+    opacity: 0.85,
+    side: THREE.DoubleSide,
+  });
+
+  function clearHold() {
+    if (holdTimer) {
+      clearTimeout(holdTimer);
+      holdTimer = null;
+    }
+    if (holdIndicator) {
+      rippleGroup.remove(holdIndicator);
+      holdIndicator = null;
+    }
+  }
+
+  function screenToGround(clientX, clientY) {
+    const rect = renderer.domElement.getBoundingClientRect();
+    pointer.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+    pointer.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+    raycaster.setFromCamera(pointer, camera);
+    return raycaster.ray.intersectPlane(groundPlane, hitPoint);
+  }
 
   renderer.domElement.addEventListener('pointerdown', (e) => {
     sound.unlock();
     activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY, t: performance.now() });
     if (activePointers.size > 1) {
       multiTouchGesture = true;
+      clearHold();
+      return;
+    }
+    holdHandled = false;
+    clearHold();
+
+    // If holding on an existing track piece, charge up a raised bridge!
+    if (screenToGround(e.clientX, e.clientY)) {
+      const hx = hitPoint.x;
+      const hz = hitPoint.z;
+      if (wasm.game_has_track_at(gameHandle, hx, hz) === 1) {
+        const gx = Math.round(hx / 2) * 2;
+        const gz = Math.round(hz / 2) * 2;
+        holdIndicator = new THREE.Mesh(holdRingGeo, holdRingMat);
+        holdIndicator.position.set(gx, 0.22, gz);
+        holdIndicator.scale.setScalar(0.5);
+        rippleGroup.add(holdIndicator);
+
+        holdTimer = setTimeout(() => {
+          holdTimer = null;
+          if (holdIndicator) {
+            rippleGroup.remove(holdIndicator);
+            holdIndicator = null;
+          }
+          const bres = wasm.game_toggle_bridge_world(gameHandle, hx, hz);
+          if (bres !== 0) {
+            holdHandled = true;
+            sound.playBridgePop(bres === 1);
+            spawnRipple(gx, gz, bres === 1 ? '#ffcf33' : '#6ec0ff');
+            syncWorldFromWasm();
+          }
+        }, 400);
+      }
+    }
+  });
+
+  renderer.domElement.addEventListener('pointermove', (e) => {
+    const start = activePointers.get(e.pointerId);
+    if (!start) return;
+    if (Math.hypot(e.clientX - start.x, e.clientY - start.y) > 22) {
+      clearHold();
     }
   });
 
   renderer.domElement.addEventListener('pointercancel', (e) => {
     activePointers.delete(e.pointerId);
+    clearHold();
     if (activePointers.size === 0) multiTouchGesture = false;
   });
 
   renderer.domElement.addEventListener('pointerup', (e) => {
     const start = activePointers.get(e.pointerId);
     activePointers.delete(e.pointerId);
+    clearHold();
+    if (holdHandled) {
+      holdHandled = false;
+      return; // Bridge toggle already fired on hold!
+    }
     if (multiTouchGesture) {
       if (activePointers.size === 0) multiTouchGesture = false;
       return; // Ignore pinch-zoom / 2-finger gesture
@@ -632,12 +848,7 @@ async function main() {
     const elapsed = performance.now() - start.t;
     if (dist > 24 || elapsed > 550) return; // Dragging/orbiting camera, not a tap
 
-    const rect = renderer.domElement.getBoundingClientRect();
-    pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
-    pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
-    raycaster.setFromCamera(pointer, camera);
-
-    if (raycaster.ray.intersectPlane(groundPlane, hitPoint)) {
+    if (screenToGround(e.clientX, e.clientY)) {
       const res = wasm.game_touch_world(gameHandle, hitPoint.x, hitPoint.z);
       if (res === 1) {
         sound.playClack(1.35);
@@ -690,14 +901,23 @@ async function main() {
     const chugPhase = wasm.game_chug_phase(gameHandle);
     sound.maybeChug(chugPhase, speed);
 
-    // Update Train Cars
+    // Update Train Cars (including smooth pitch climbing up/down raised bridges!)
     for (let i = 0; i < trainMeshes.length; i++) {
       const x = wasm.game_car_pose(gameHandle, i, 0);
       const y = wasm.game_car_pose(gameHandle, i, 1);
       const z = wasm.game_car_pose(gameHandle, i, 2);
       const yaw = wasm.game_car_pose(gameHandle, i, 3);
+      const pitch = wasm.game_car_pose(gameHandle, i, 5);
       trainMeshes[i].position.set(x, y, z);
+      trainMeshes[i].rotation.order = 'YXZ';
       trainMeshes[i].rotation.y = yaw;
+      trainMeshes[i].rotation.x = -pitch;
+    }
+
+    // Grow golden hold-to-bridge ring smoothly while holding
+    if (holdIndicator) {
+      const nextScale = Math.min(1.65, holdIndicator.scale.x + dt * 2.8);
+      holdIndicator.scale.setScalar(nextScale);
     }
 
     // Update Golden-Ratio Props (houses & pine groves with spring pop-in)
